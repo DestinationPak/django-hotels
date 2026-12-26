@@ -42,8 +42,7 @@ def create_hotel_booking(  # pylint:disable=too-many-arguments
         )
         if availability is None:
             raise ValidationError({"availability": NOT_OPEN})
-        if availability.rooms_available < 1:
-            raise ValidationError({"availability": SOLD_OUT})
+        _check_room_left(availability)
 
         booking = HotelBooking.objects.create(
             availability=availability,
@@ -55,18 +54,30 @@ def create_hotel_booking(  # pylint:disable=too-many-arguments
             created_by=created_by,
             total_price=availability.effective_price * guests,
         )
-        availability.rooms_available -= 1
-        availability.save(update_fields=["rooms_available"])
+        _take_room(availability)
 
     return booking
 
 
-def lock_room_left(availability):
-    """Lock a date's row, and raise a ValidationError when it has no room left."""
-    locked = HotelAvailability.objects.select_for_update().get(pk=availability.pk)
-    if locked.rooms_available < 1:
+def _check_room_left(availability):
+    """Raise a ValidationError when a date has no room left."""
+    if availability.rooms_available < 1:
         raise ValidationError({"availability": SOLD_OUT})
-    return locked
+
+
+def _take_room(availability):
+    """Take one room off a date whose row the caller has locked."""
+    availability.rooms_available -= 1
+    availability.save(update_fields=["rooms_available"])
+
+
+def lock_availability_with_a_room(availability):
+    """Lock a date's row and return it, or raise when it has no room left."""
+    locked_availability = HotelAvailability.objects.select_for_update().get(
+        pk=availability.pk
+    )
+    _check_room_left(locked_availability)
+    return locked_availability
 
 
 @transaction.atomic
@@ -74,18 +85,18 @@ def take_booking_room(booking):
     """
     Take the room of a booking saved without `create_hotel_booking()`.
 
-    Call it once, right after the booking is first saved. A booking saved as
+    Call it once, right after the booking is first saved and in the same
+    transaction, so a refused booking isn't kept. A booking saved as
     cancelled takes no room. Raises a ValidationError when none is left.
     """
     if HotelBookingStatus.is_cancelled(booking.status):
         return
 
-    availability = lock_room_left(booking.availability)
-    availability.rooms_available -= 1
-    availability.save(update_fields=["rooms_available"])
+    _take_room(lock_availability_with_a_room(booking.availability))
 
 
 def _give_room_back(booking):
+    """Give a booking's room back to its date."""
     HotelAvailability.objects.filter(pk=booking.availability_id).update(
         rooms_available=F("rooms_available") + 1
     )

@@ -5,9 +5,11 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
 ### Added
 - `services.take_booking_room(booking)`, which takes the room of a booking saved
-  without `create_hotel_booking()`.
+  without `create_hotel_booking()`. Call it in the transaction that saves it.
 
 ### Fixed
 - A booking added in the admin now takes its room. Before, it took none, yet
@@ -26,6 +28,9 @@ All notable changes to this project are documented here. Format follows
   opened with, losing any booking or cancel made since.
 
 ### Changed
+- Cancelling saves a freshly loaded booking, so `post_save` receivers no
+  longer get the object passed in, and it takes one more query. Deleting
+  takes one more too.
 - Cancelling or deleting a booking that is already deleted raises
   `HotelBooking.DoesNotExist`.
 

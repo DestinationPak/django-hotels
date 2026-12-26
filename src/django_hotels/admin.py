@@ -15,14 +15,14 @@ from django_hotels.models import (
 from django_hotels.services import (
     cancel_hotel_booking,
     delete_hotel_booking,
-    lock_room_left,
+    lock_availability_with_a_room,
     take_booking_room,
 )
 
 
 class LockOnSaveMixin:
     """
-    Lock the row being saved or deleted, then load it.
+    Lock the row being saved or deleted, then load it again.
 
     A form saves every column, so a copy loaded before another request's
     change would undo that change.
@@ -130,7 +130,7 @@ class HotelBookingAdminForm(forms.ModelForm):
 
         availability = cleaned_data.get("availability")
         if availability:
-            lock_room_left(availability)
+            lock_availability_with_a_room(availability)
         return cleaned_data
 
 
