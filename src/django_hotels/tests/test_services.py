@@ -1,6 +1,8 @@
 from datetime import timedelta
+from unittest import mock
 
 from django.core.exceptions import ValidationError
+from django.db.models import QuerySet
 from django.test import TestCase
 from django.utils.timezone import localdate
 
@@ -13,6 +15,7 @@ from django_hotels.services import (
     SOLD_OUT,
     cancel_hotel_booking,
     create_hotel_booking,
+    delete_hotel_booking,
 )
 from django_hotels.tests.factories import HotelAvailabilityFactory, HotelBookingFactory, UserFactory
 
@@ -122,3 +125,67 @@ class CancelHotelBookingTestCase(TestCase):
 
         with self.assertRaisesMessage(ValidationError, CANNOT_BE_CANCELLED):
             cancel_hotel_booking(booking)
+
+
+class ChangedHotelBookingTestCase(TestCase):
+    """Cancelling or deleting from a copy loaded before another request's change."""
+
+    def make_booking(self, **kwargs):
+        """A booking whose date has no rooms left."""
+        return HotelBookingFactory(availability__rooms_available=0, **kwargs)
+
+    def stock(self, booking):
+        """Rooms left on the booking's date."""
+        return HotelAvailability.objects.get(pk=booking.availability_id).rooms_available
+
+    def test_a_copy_loaded_before_another_cancel_changes_nothing(self):
+        booking = self.make_booking()
+        older_copy = HotelBooking.objects.get(pk=booking.pk)
+        cancel_hotel_booking(booking)
+
+        with self.assertRaisesMessage(ValidationError, ALREADY_CANCELLED):
+            cancel_hotel_booking(older_copy)
+
+        self.assertEqual(self.stock(booking), 1)
+
+    def test_a_copy_loaded_before_a_confirm_is_rejected(self):
+        booking = self.make_booking()
+        older_copy = HotelBooking.objects.get(pk=booking.pk)
+        HotelBooking.objects.filter(pk=booking.pk).update(status=HotelBookingStatus.CONFIRMED)
+
+        with self.assertRaisesMessage(ValidationError, CANNOT_BE_CANCELLED):
+            cancel_hotel_booking(older_copy)
+
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, HotelBookingStatus.CONFIRMED)
+        self.assertEqual(self.stock(booking), 0)
+
+    def test_deleting_an_older_copy_of_a_cancelled_booking_gives_nothing_back(self):
+        booking = self.make_booking()
+        older_copy = HotelBooking.objects.get(pk=booking.pk)
+        cancel_hotel_booking(booking)
+
+        delete_hotel_booking(older_copy)
+
+        self.assertFalse(HotelBooking.objects.filter(pk=booking.pk).exists())
+        self.assertEqual(self.stock(booking), 1)
+
+    def test_cancelling_updates_the_callers_copy(self):
+        booking = self.make_booking()
+
+        cancel_hotel_booking(booking)
+
+        saved = HotelBooking.objects.get(pk=booking.pk)
+        self.assertEqual(booking.status, HotelBookingStatus.CANCELLED)
+        self.assertEqual(booking.updated_at, saved.updated_at)
+
+    def test_every_change_locks_the_booking_first(self):
+        original = QuerySet.select_for_update
+        for change_booking in (cancel_hotel_booking, delete_hotel_booking):
+            with self.subTest(service=change_booking.__name__):
+                booking = self.make_booking()
+                with mock.patch.object(
+                    QuerySet, "select_for_update", autospec=True, side_effect=original
+                ) as select_for_update:
+                    change_booking(booking)
+                self.assertIs(select_for_update.call_args_list[0].args[0].model, HotelBooking)

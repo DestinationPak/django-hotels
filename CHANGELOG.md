@@ -5,6 +5,35 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
+### Added
+- `services.take_booking_room(booking)`, which takes the room of a booking saved
+  without `create_hotel_booking()`. Call it in the transaction that saves it.
+
+### Fixed
+- A booking added in the admin now takes its room. Before, it took none, yet
+  cancelling or deleting it gave one back, so the count grew. Adding one is
+  refused when the date has none left: raise the count first. Bookings
+  already added this way are not corrected.
+- `services.cancel_hotel_booking()` and `services.delete_hotel_booking()` lock
+  the booking and read its status again before acting. Before, several
+  requests at once each gave the room back, and a cancel could overwrite a
+  booking that had just been confirmed.
+- The admin's booking and availability pages lock the row before saving it.
+  Two staff cancelling a booking at once gave its room back twice, and an
+  edit saved as a booking was cancelled could undo the cancel.
+- Saving an availability in the admin keeps the current `rooms_available`
+  unless someone edited it. Before, it put back the count the page was
+  opened with, losing any booking or cancel made since.
+
+### Changed
+- Cancelling saves a freshly loaded booking, so `post_save` receivers no
+  longer get the object passed in, and it takes one more query. Deleting
+  takes one more too.
+- Cancelling or deleting a booking that is already deleted raises
+  `HotelBooking.DoesNotExist`.
+
 ## [1.3.0] - 2026-09-25
 
 ### Added

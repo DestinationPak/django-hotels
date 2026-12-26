@@ -12,7 +12,30 @@ from django_hotels.models import (
     HotelRoomType,
     Location,
 )
-from django_hotels.services import cancel_hotel_booking, delete_hotel_booking
+from django_hotels.services import (
+    cancel_hotel_booking,
+    delete_hotel_booking,
+    lock_availability_with_a_room,
+    take_booking_room,
+)
+
+
+class LockOnSaveMixin:
+    """
+    Lock the row being saved or deleted, then load it again.
+
+    A form saves every column, so a copy loaded before another request's
+    change would undo that change.
+    """
+
+    def get_object(self, request, object_id, from_field=None):
+        """Load the object, locked first when the page is being submitted."""
+        obj = super().get_object(request, object_id, from_field)
+        if obj is None or request.method != "POST":
+            return obj
+
+        self.model.objects.select_for_update().filter(pk=obj.pk).first()
+        return super().get_object(request, object_id, from_field)
 
 
 @admin.register(HotelOwner)
@@ -46,8 +69,29 @@ class HotelRoomTypeAdmin(admin.ModelAdmin):
     list_display = ("hotel", "name", "base_price", "max_occupancy", "is_active")
 
 
+class HotelAvailabilityAdminForm(forms.ModelForm):
+    """Keeps the rooms taken or given back while the page was open."""
+
+    class Meta:
+        model = HotelAvailability
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        """Send the count the page was opened with along with the form."""
+        super().__init__(*args, **kwargs)
+        if self.instance.pk and "rooms_available" in self.fields:
+            self.fields["rooms_available"].show_hidden_initial = True
+
+    def clean_rooms_available(self):
+        """The count as typed, or the saved one if nobody edited it."""
+        if self.instance.pk and "rooms_available" not in self.changed_data:
+            return self.instance.rooms_available
+        return self.cleaned_data["rooms_available"]
+
+
 @admin.register(HotelAvailability)
-class HotelAvailabilityAdmin(admin.ModelAdmin):
+class HotelAvailabilityAdmin(LockOnSaveMixin, admin.ModelAdmin):
+    form = HotelAvailabilityAdminForm
     list_display = ("room_type", "date", "effective_price", "rooms_available")
     list_filter = ("date",)
 
@@ -78,12 +122,24 @@ class HotelBookingAdminForm(forms.ModelForm):
             raise forms.ValidationError(REOPEN_NOT_ALLOWED)
         return status
 
+    def clean(self):
+        """Refuse a new booking that has no room left to take."""
+        cleaned_data = super().clean()
+        if self.instance.pk or HotelBookingStatus.is_cancelled(cleaned_data.get("status")):
+            return cleaned_data
+
+        availability = cleaned_data.get("availability")
+        if availability:
+            lock_availability_with_a_room(availability)
+        return cleaned_data
+
 
 @admin.register(HotelBooking)
-class HotelBookingAdmin(admin.ModelAdmin):
+class HotelBookingAdmin(LockOnSaveMixin, admin.ModelAdmin):
     """
     Bookings, kept in step with their availability.
 
+    Adding a booking here takes its room, and is refused when none is left.
     Cancelling or deleting a booking here gives its room back, a cancelled
     booking can't be reopened, and the fields that decide what a booking
     holds are read-only once it exists.
@@ -106,6 +162,8 @@ class HotelBookingAdmin(admin.ModelAdmin):
         if cancelling:
             obj.status = form.initial["status"]
         super().save_model(request, obj, form, change)
+        if not change:
+            take_booking_room(obj)
         if cancelling:
             cancel_hotel_booking(obj, check_cancellable=False)
 
