@@ -61,12 +61,47 @@ def create_hotel_booking(  # pylint:disable=too-many-arguments
     return booking
 
 
+def lock_room_left(availability):
+    """Lock a date's row, and raise a ValidationError when it has no room left."""
+    locked = HotelAvailability.objects.select_for_update().get(pk=availability.pk)
+    if locked.rooms_available < 1:
+        raise ValidationError({"availability": SOLD_OUT})
+    return locked
+
+
+@transaction.atomic
+def take_booking_room(booking):
+    """
+    Take the room of a booking saved without `create_hotel_booking()`.
+
+    Call it once, right after the booking is first saved. A booking saved as
+    cancelled takes no room. Raises a ValidationError when none is left.
+    """
+    if HotelBookingStatus.is_cancelled(booking.status):
+        return
+
+    availability = lock_room_left(booking.availability)
+    availability.rooms_available -= 1
+    availability.save(update_fields=["rooms_available"])
+
+
 def _give_room_back(booking):
     HotelAvailability.objects.filter(pk=booking.availability_id).update(
         rooms_available=F("rooms_available") + 1
     )
 
 
+def _lock_booking(booking):
+    """
+    Lock a booking's row and return it as it is now.
+
+    The caller's copy may be older than the row: another request may have
+    cancelled or confirmed the booking since it was loaded.
+    """
+    return HotelBooking.objects.select_for_update().get(pk=booking.pk)
+
+
+@transaction.atomic
 def cancel_hotel_booking(booking, *, check_cancellable=True):
     """
     Cancel `booking` and give its room back to the availability.
@@ -75,23 +110,29 @@ def cancel_hotel_booking(booking, *, check_cancellable=True):
     `check_cancellable` is set and its status no longer allows a guest or
     owner to cancel. Staff tools pass `check_cancellable=False` to cancel a
     confirmed booking too.
+
+    The status is checked on the locked row, so of several requests at once
+    only one cancels. Unsaved changes on `booking` are not saved.
     """
-    if HotelBookingStatus.is_cancelled(booking.status):
+    locked_booking = _lock_booking(booking)
+    if HotelBookingStatus.is_cancelled(locked_booking.status):
         raise ValidationError(ALREADY_CANCELLED)
-    if check_cancellable and not HotelBookingStatus.can_be_cancelled(booking.status):
+    if check_cancellable and not HotelBookingStatus.can_be_cancelled(locked_booking.status):
         raise ValidationError(CANNOT_BE_CANCELLED)
 
-    with transaction.atomic():
-        booking.status = HotelBookingStatus.CANCELLED
-        booking.save(update_fields=["status", "updated_at"])
-        _give_room_back(booking)
+    locked_booking.status = HotelBookingStatus.CANCELLED
+    locked_booking.save(update_fields=["status", "updated_at"])
+    _give_room_back(locked_booking)
 
+    for field in ("status", "updated_at"):
+        setattr(booking, field, getattr(locked_booking, field))
     return booking
 
 
+@transaction.atomic
 def delete_hotel_booking(booking):
     """Delete `booking`, first giving its room back unless it was cancelled."""
-    with transaction.atomic():
-        if not HotelBookingStatus.is_cancelled(booking.status):
-            _give_room_back(booking)
-        booking.delete()
+    locked_booking = _lock_booking(booking)
+    if not HotelBookingStatus.is_cancelled(locked_booking.status):
+        _give_room_back(locked_booking)
+    booking.delete()
