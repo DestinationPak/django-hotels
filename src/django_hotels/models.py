@@ -23,8 +23,8 @@ class AbstractLocation(models.Model):
 
     Inherit this to build a custom Location model instead of writing a
     LocationAdapter subclass - you get these fields and methods for
-    free and only override what needs to change. See the README's
-    "Custom Location model" section for when to reach for this versus
+    free and only override what needs to change. See
+    docs/usage/custom-locations.md for when to reach for this versus
     the adapter.
 
     Deliberately minimal - no region/parent hierarchy like django_trips'
@@ -124,7 +124,12 @@ class Hotel(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, related_name="hotels", on_delete=models.CASCADE
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        related_name="hotels",
+        on_delete=models.SET_NULL,
+        help_text="User who added this hotel. Empty once that user is deleted.",
     )
 
     objects = managers.HotelQuerySet.as_manager()
@@ -242,8 +247,8 @@ class HotelBooking(models.Model):
         null=True,
         blank=True,
         related_name="hotel_bookings",
-        on_delete=models.CASCADE,
-        help_text="User who created this booking (null for guest bookings)",
+        on_delete=models.SET_NULL,
+        help_text="User who made this booking. Empty for a guest, or once that user is deleted.",
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

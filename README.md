@@ -5,154 +5,194 @@
 [![License](https://img.shields.io/pypi/l/django-hotels.svg)](https://github.com/DestinationPak/django-hotels/blob/main/LICENSE)
 [![Unit Tests](https://github.com/DestinationPak/django-hotels/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/DestinationPak/django-hotels/actions/workflows/unit-tests.yml)
 
-A Django app for hotels, room types, availability, and bookings: models, querysets, business
-rules and admin. It ships no API or URLs: build your own endpoints on the services and querysets
-described under "Business rules" below. (The DRF API it shipped in 0.x was removed in 1.0.0;
-see the changelog.)
+A Django app for hotels, room types, availability and bookings. It gives you the models, the business rules
+(prices, room counts, who can cancel) and the admin.
 
-This service is a sibling of [django-trips](https://github.com/awaisdar001/django-trips), and
-is a core component of the [DestinationPak](https://destinationpak.com) project — a platform
-designed to make exploring and booking adventures across Pakistan easier and more accessible.
+It ships no API, views or URLs. You build your own pages or endpoints on its services and querysets, so it
+fits any API framework, or none.
+
+## Requirements
+
+- Python 3.11 or newer
+- Django 4.2 to 5.2
 
 ## Installation
-Simply do:
+
 ```bash
 pip install django-hotels
 ```
 
-## Usage
-Add the app into your installed apps in your project's settings file.
-```
-INSTALLED_APPS = [
-    ...
-    'django_hotels',
-]
-```
-## Migrate
-```
-python manage.py migrate
-```
-
-## Domain model
-
-```
-HotelOwner (the business/brand)
-  └── Hotel (one bookable property)
-        ├── HotelImage
-        └── HotelRoomType (a room category/tier)
-              └── HotelAvailability (a dated, priced, bookable instance)
-                    └── HotelBooking (a guest or logged-in traveller's booking)
-```
-
-`HotelOwner`/`Hotel` deliberately carry no login/auth/permission fields — this package is
-tenancy-oblivious, the same way `django-trips` is. A consuming project owns the membership
-layer (who may manage which `HotelOwner`), not this library.
-
-## Business rules
-
-The booking and availability rules live in `django_hotels.services` and the model querysets, so
-any caller (your own API, a management command, the admin) gets the same behaviour:
-
-```python
-from django_hotels.models import HotelAvailability, HotelBooking
-from django_hotels.services import cancel_hotel_booking, create_hotel_booking
-
-open_dates = HotelAvailability.objects.bookable()          # from today, in stock, active, verified owner
-booking = create_hotel_booking(
-    availability, full_name="Ayesha Khan", email="ayesha@example.com",
-    phone_number="+923001234567", guests=2,
-)                                                            # priced per guest, takes one room
-cancel_hotel_booking(booking)                                # gives the room back
-found = HotelBooking.objects.matching_guest(number, email="ayesha@example.com")
-```
-
-`matching_guest` never matches on the booking number alone: it needs the `otp` or the `email`
-as well, so a guessed number can't reveal someone else's booking. A booking takes one room:
-`create_hotel_booking` raises Django's `ValidationError` (keyed by `availability`) when
-the date isn't in `HotelAvailability.objects.open()` (past, or its hotel isn't bookable) or
-`rooms_available` is already 0, and otherwise lowers it by one under a row lock, so two bookings
-can't both take the last room. `cancel_hotel_booking` raises `ValidationError` for a booking
-that is already cancelled or past `PENDING`/`WAITING_PAYMENT`, and otherwise gives the room
-back.
-
-## Custom Location model
-
-`django_hotels.Location` (a plain `name`/`slug`/`lat`/`lng` model, no region/parent hierarchy)
-is swappable, the same way Django's own `AUTH_USER_MODEL` is - if your project already has its
-own location/city model, you don't have to duplicate location data into a second table just to
-install this app.
-
-Two settings, both optional and both defaulting to this package's own bundled model:
-
-- **`DJANGO_HOTELS_LOCATION_MODEL`** - an `"app_label.ModelName"` string naming which model
-  actually satisfies `Hotel.location`, e.g. `DJANGO_HOTELS_LOCATION_MODEL = "myapp.City"`. Your
-  model doesn't need to share `Location`'s field names.
-- **`DJANGO_HOTELS_LOCATION_ADAPTER`** - a dotted path to a `django_hotels.location_adapter
-  .LocationAdapter` subclass telling this app how to read your model's fields as if they were
-  `Location`'s (`get_name`, `get_slug`, `get_lat`, `get_lng`). Every place this app reads a
-  location goes through `django_hotels.location_adapter.get_location_adapter()`, never by field
-  name directly, so your adapter is the only place that needs to know your model's real shape.
-
-Building a brand-new Location model rather than reusing one you already have? Inherit
-`django_hotels.models.AbstractLocation` instead of writing an adapter - it's a plain abstract
-Django model (the same shape `AbstractUser` is - real fields and concrete methods, not an
-interface class) already carrying `name`/`slug`/`lat`/`lng` and their read methods, so you get
-a working swap with no `DJANGO_HOTELS_LOCATION_ADAPTER` at all:
-
-```python
-# myapp/models.py
-from django_hotels.models import AbstractLocation
-
-class MyLocation(AbstractLocation):
-    city_code = models.CharField(max_length=10)
-```
+Add it to your installed apps:
 
 ```python
 # settings.py
-DJANGO_HOTELS_LOCATION_MODEL = "myapp.MyLocation"
+INSTALLED_APPS = [
+    # ...
+    "django_hotels",
+]
 ```
 
-Reusing an existing model instead - one you can't restructure, or one shared with other
-libraries - stick with the adapter approach above; that's what it's for.
+Then create the tables:
 
-**Set both before your project's first `migrate`.** Like `AUTH_USER_MODEL`, this is a
-swappable-model setting - Django resolves it once when the app loads, and a swap made after
-`Location`'s own table has already been created doesn't retroactively move existing data.
+```bash
+python manage.py migrate
+```
 
-`Hotel.location` is the only location field on `Hotel` now - the original free-text `Hotel.city`
-field has been dropped. If you're upgrading from a version that still had it, a prior migration
-best-effort backfilled `location` from each existing `city` string (matching or creating a
-`Location` by name) before `city` itself was removed.
+If your project has its own location or city model, read
+[Use your own location model](#use-your-own-location-model) before you run `migrate` for the first time.
 
-For a worked example of a real swap: the DestinationPakistan platform (this package's own
-primary consumer, a private project) points this setting directly at its own `public.Location`
-model, with no adapter override at all - `public.Location` already has `name`/`slug`/`lat`, plus
-an `lng` property alias (its own field is `lon`, matching django-trips' naming), so the default
-`LocationAdapter` reads it correctly with no subclass. See `docs/location-model-swap-design.md`
-in that project for the full writeup.
+## Quick start
 
-## Local development
+Add a hotel with one room type and one date, then book it:
 
-All commands assume Docker (`make dev.up`, `make update_db`, `make test`) — see the Makefile
-for the full command list (`make help`).
+```python
+from datetime import timedelta
 
-## Generate demo data
+from django.utils.timezone import localdate
+
+from django_hotels.models import Hotel, HotelAvailability, HotelBooking, HotelOwner, HotelRoomType
+from django_hotels.services import cancel_hotel_booking, create_hotel_booking
+
+owner = HotelOwner.objects.create(name="Karakoram Stays", verified=True)
+hotel = Hotel.objects.create(name="Hunza View Inn", owner=owner)
+room_type = HotelRoomType.objects.create(hotel=hotel, name="Standard Double", base_price=8000)
+availability = HotelAvailability.objects.create(
+    room_type=room_type, date=localdate() + timedelta(days=30), rooms_available=3
+)
+
+booking = create_hotel_booking(
+    availability,
+    full_name="Ayesha Khan",
+    email="ayesha@example.com",
+    phone_number="+923001234567",
+    guests=2,
+)
+booking.total_price  # 16000: the price is per guest
+
+cancel_hotel_booking(booking)  # gives the room back
+```
+
+Everything can be managed in the Django admin too, which follows the same rules.
+
+## Models
 
 ```
-./manage.py generate_hotels --batch_size=10
+HotelOwner                     the business
+└── Hotel                      one property
+    ├── HotelImage
+    └── HotelRoomType          a kind of room, with its price
+        └── HotelAvailability  one date: its price and the rooms left
+            └── HotelBooking   a booking by a guest or a signed-in user
+```
+
+## Business rules
+
+Change bookings through `django_hotels.services`, so the room count stays correct:
+
+| Service | What it does |
+|---|---|
+| `create_hotel_booking(availability, ...)` | Books one room and sets the price. Refuses a date that is past, closed or full |
+| `cancel_hotel_booking(booking)` | Cancels a pending or unpaid booking and gives the room back. Staff tools can pass `check_cancellable=False` to cancel a confirmed one |
+| `delete_hotel_booking(booking)` | Deletes a booking, giving the room back unless it was cancelled |
+| `take_booking_room(booking)` | Counts a booking you saved without `create_hotel_booking()` |
+
+They lock the row they change, so two people can't both take the last room. A broken rule raises Django's
+`ValidationError`, keyed by field where there is one.
+
+Read through the querysets:
+
+| Query | What it returns |
+|---|---|
+| `Hotel.objects.active()` | Active hotels of a verified owner, drafts included |
+| `HotelAvailability.objects.bookable()` | Dates from today with a room left, at active hotels of a verified owner |
+| `HotelAvailability.objects.open()` | The same, whether or not a room is left |
+| `HotelBooking.objects.matching_guest(number, email=...)` | A guest's booking, by its number and their email or `otp` |
+
+`matching_guest` never matches on the number alone, so nobody can open a booking by guessing it.
+
+## Users and who manages what
+
+Every link to a user goes to your project's own user model, through Django's `AUTH_USER_MODEL`. There is
+nothing extra to set. Pass `created_by=user` to `create_hotel_booking()`
+to record who it was, and leave it out for a guest.
+
+`HotelOwner` is the business. It has no login, and the package doesn't decide who may manage it. Link it to your
+users in your own project, for example:
+
+```python
+# myapp/models.py
+from django.conf import settings
+from django.db import models
+
+
+class HotelOwnerMember(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    owner = models.ForeignKey("django_hotels.HotelOwner", on_delete=models.CASCADE)
+```
+
+### When a user is deleted
+
+| What they are linked to | What happens |
+|---|---|
+| A hotel they added | Kept, and its `created_by` becomes empty |
+| A booking they made | Kept with its room, and its `created_by` becomes empty |
+
+So `created_by` can be empty. Check for that before you read from it, for example
+`hotel.created_by.username`.
+
+A booking still holds the guest's name, email and phone number after their account is gone, as the record of the
+business that took it. If your privacy rules ask for more, clear them before you delete the user:
+
+```python
+HotelBooking.objects.filter(created_by=user).update(
+    full_name="Deleted guest", email="", phone_number="", message=None
+)
+user.delete()
+```
+
+## Use your own location model
+
+`Location` can be replaced with a model from your project:
+
+```python
+# settings.py
+DJANGO_HOTELS_LOCATION_MODEL = "myapp.City"
+```
+
+Set it **before your first `migrate`**, as with `AUTH_USER_MODEL`. [Custom locations](https://github.com/DestinationPak/django-hotels/blob/main/docs/usage/custom-locations.md)
+explains how to build or adapt the model.
+
+## Demo data
+
+To try the app with random hotels, on a development database:
+
+```bash
+pip install faker
+python manage.py generate_hotels --batch_size=10
 ```
 
 ## Documentation
 
-This README is also published as browsable docs (`docs/`, built with Sphinx). Build it
-locally with:
-```bash
-pip install -e ".[docs]"
-sphinx-build -b html docs docs/_build
-```
+- [Custom locations](https://github.com/DestinationPak/django-hotels/blob/main/docs/usage/custom-locations.md): use your own location model
+- [Architecture](https://github.com/DestinationPak/django-hotels/blob/main/docs/development/architecture.md): the models and rules in detail
+- [Changelog](https://github.com/DestinationPak/django-hotels/blob/main/CHANGELOG.md): what changed in each version, and what to check when you upgrade
+
+## Related packages
+
+- [django-trips](https://github.com/DestinationPak/django-trips): trips, departures and bookings
+- [django-rentals](https://github.com/DestinationPak/django-rentals): vehicle and gear rentals
+
+All three are used by [DestinationPak](https://destinationpak.com), a platform for exploring and booking
+travel in Pakistan. They don't depend on each other.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the development/release workflow, and the
-[Code of Conduct](CODE_OF_CONDUCT.md). Found a security issue? See
-[SECURITY.md](SECURITY.md) rather than opening a public issue.
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](https://github.com/DestinationPak/django-hotels/blob/main/CONTRIBUTING.md) explains how to
+set up the project and open a pull request. Everyone taking part follows the
+[Code of Conduct](https://github.com/DestinationPak/django-hotels/blob/main/CODE_OF_CONDUCT.md).
+
+Found a security problem? Please don't open a public issue. Follow [SECURITY.md](https://github.com/DestinationPak/django-hotels/blob/main/SECURITY.md) instead.
+
+## License
+
+[MIT](https://github.com/DestinationPak/django-hotels/blob/main/LICENSE)
